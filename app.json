@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "vibecode",
+    "slug": "vibecode",
+    "scheme": "vibecode",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.vibecode.app"
+    },
+    "android": {
+      "edgeToEdgeEnabled": true,
+      "package": "com.vibecode.app"
+    },
+    "extra": {
+      "deepLinkingEnabled": true
+    }
+  }
+}

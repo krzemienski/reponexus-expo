@@ -1,0 +1,387 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String    @id
+  email         String    @unique
+  name          String?
+  emailVerified Boolean   @default(false)
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+  sessions      Session[]
+  accounts      Account[]
+
+  // Repo Nexus specific fields
+  githubId          String?  @unique
+  githubLogin       String?  @unique
+  githubAccessToken String?
+  githubTokenExpiry DateTime?
+  bio               String?
+  company           String?
+  location          String?
+  blog              String?
+  twitterUsername   String?
+  publicRepos       Int      @default(0)
+  publicGists       Int      @default(0)
+  followers         Int      @default(0)
+  following         Int      @default(0)
+  lastSyncedAt      DateTime?
+
+  collections     Collection[]
+  starredRepos    StarredRepo[]
+  notifications   Notification[]
+  analytics       UserAnalytics[]
+  topicPreferences TopicPreference[]
+  activities      UserActivity[]
+  recommendations UserRecommendation[]
+  customViews     CustomView[]
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([token])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@map("verification")
+}
+
+// Repository model - stores GitHub repository data
+model Repository {
+  id              String   @id @default(cuid())
+  githubId        String   @unique
+  nodeId          String
+  nameWithOwner   String
+  name            String
+  ownerLogin      String
+  description     String?
+  isPrivate       Boolean  @default(false)
+  isFork          Boolean  @default(false)
+  isArchived      Boolean  @default(false)
+
+  // Metrics
+  stargazerCount  Int      @default(0)
+  watcherCount    Int      @default(0)
+  forkCount       Int      @default(0)
+  openIssuesCount Int      @default(0)
+
+  // Language & Topics
+  primaryLanguage String?
+  languages       String?  // JSON string of language: bytes
+  topics          String?  // JSON array of topics
+
+  // URLs
+  htmlUrl         String
+  apiUrl          String
+  cloneUrl        String?
+  homepageUrl     String?
+
+  // Dates
+  createdAt       DateTime
+  updatedAt       DateTime
+  pushedAt        DateTime?
+  lastFetchedAt   DateTime @default(now())
+
+  // Analytics
+  trendingScore   Float    @default(0)
+  velocityScore   Float    @default(0)
+  qualityScore    Float    @default(0)
+
+  starredBy       StarredRepo[]
+  collections     CollectionRepository[]
+  analytics       RepoAnalytics[]
+  topicRelations  TopicRepository[]
+
+  @@index([trendingScore])
+  @@index([stargazerCount])
+  @@index([primaryLanguage])
+  @@index([ownerLogin])
+  @@map("repository")
+}
+
+// User's starred repositories
+model StarredRepo {
+  id           String     @id @default(cuid())
+  userId       String
+  repositoryId String
+  starredAt    DateTime   @default(now())
+
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, repositoryId])
+  @@map("starred_repo")
+}
+
+// Collections for organizing repositories
+model Collection {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  icon        String?  // emoji or icon name
+  color       String?  // hex color
+  isPublic    Boolean  @default(false)
+  userId      String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user         User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repositories CollectionRepository[]
+
+  @@map("collection")
+}
+
+model CollectionRepository {
+  id           String     @id @default(cuid())
+  collectionId String
+  repositoryId String
+  addedAt      DateTime   @default(now())
+  note         String?
+
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@unique([collectionId, repositoryId])
+  @@map("collection_repository")
+}
+
+// Topic tracking for trending topics
+model Topic {
+  id            String   @id @default(cuid())
+  name          String   @unique
+  displayName   String
+  description   String?
+  repoCount     Int      @default(0)
+  trendingScore Float    @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  preferences   TopicPreference[]
+  repositories  TopicRepository[]
+
+  @@index([trendingScore])
+  @@map("topic")
+}
+
+// Many-to-many relationship between Topics and Repositories
+model TopicRepository {
+  id           String     @id @default(cuid())
+  topicId      String
+  repositoryId String
+  createdAt    DateTime   @default(now())
+
+  topic        Topic      @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@unique([topicId, repositoryId])
+  @@index([topicId])
+  @@index([repositoryId])
+  @@map("topic_repository")
+}
+
+model TopicPreference {
+  id        String   @id @default(cuid())
+  userId    String
+  topicId   String
+  weight    Float    @default(1.0) // Higher weight = more interested
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  topic     Topic    @relation(fields: [topicId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, topicId])
+  @@map("topic_preference")
+}
+
+// Analytics for repositories
+model RepoAnalytics {
+  id                String     @id @default(cuid())
+  repositoryId      String
+  date              DateTime
+  stars             Int        @default(0)
+  forks             Int        @default(0)
+  issues            Int        @default(0)
+  watchers          Int        @default(0)
+  starsGrowth       Int        @default(0)
+  forksGrowth       Int        @default(0)
+  issuesGrowth      Int        @default(0)
+
+  repository        Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, date])
+  @@index([date])
+  @@map("repo_analytics")
+}
+
+// User analytics tracking
+model UserAnalytics {
+  id             String   @id @default(cuid())
+  userId         String
+  eventType      String   // view, star, search, etc.
+  eventData      String?  // JSON data
+  repositoryId   String?
+  topicName      String?
+  timestamp      DateTime @default(now())
+
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, timestamp])
+  @@index([eventType])
+  @@map("user_analytics")
+}
+
+// Notifications
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String   // trending_topic, new_release, custom
+  title     String
+  message   String
+  data      String?  // JSON data
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+  @@map("notification")
+}
+
+// Cache for trending calculations
+model TrendingCache {
+  id             String   @id @default(cuid())
+  cacheKey       String   @unique
+  cacheType      String   // repos, topics, languages, developers
+  timeframe      String   // daily, weekly, monthly
+  language       String?
+  data           String   // JSON data
+  calculatedAt   DateTime @default(now())
+  expiresAt      DateTime
+
+  @@index([cacheType, timeframe])
+  @@index([expiresAt])
+  @@map("trending_cache")
+}
+
+// User activity tracking for recommendations
+model UserActivity {
+  id           String   @id @default(cuid())
+  userId       String
+  activityType String   // view_topic, follow_topic, view_repo, star_repo, browse_code
+  entityType   String   // topic, repository
+  entityId     String
+  entityName   String?
+  metadata     String?  // JSON metadata
+  createdAt    DateTime @default(now())
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([activityType])
+  @@index([entityType, entityId])
+  @@map("user_activity")
+}
+
+// Recommendation scores for users
+model UserRecommendation {
+  id           String   @id @default(cuid())
+  userId       String
+  entityType   String   // topic, repository
+  entityId     String
+  entityName   String
+  score        Float    @default(0)
+  reason       String?  // Why this is recommended
+  metadata     String?  // JSON metadata
+  createdAt    DateTime @default(now())
+  expiresAt    DateTime
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, entityType, entityId])
+  @@index([userId, score])
+  @@index([expiresAt])
+  @@map("user_recommendation")
+}
+
+// Custom Views for personalized repository filtering
+model CustomView {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  description String?
+
+  // Filter configuration (stored as JSON)
+  filters     String   // JSON: { topics: string[], languages: string[], minStars: number, maxStars: number, keywords: string[], dateRange: string, sortOrder: string }
+
+  // Metadata
+  isDefault   Boolean  @default(false) // AI-generated default views
+  viewOrder   Int      @default(0)     // Display order
+  color       String?  // Optional color for UI
+  icon        String?  // Optional icon emoji
+
+  // AI generation metadata
+  aiGenerated     Boolean  @default(false)
+  aiPrompt        String?  // The prompt used to generate this view
+  aiReasoning     String?  // Why AI suggested this view
+  lastUsedAt      DateTime?
+  usageCount      Int      @default(0)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, viewOrder])
+  @@index([userId, isDefault])
+  @@map("custom_view")
+}
