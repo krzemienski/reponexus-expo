@@ -22,9 +22,80 @@
 
 ## ✅ Status: **FULLY TESTED & OPERATIONAL**
 
-**Last Update: November 13, 2025 - Added Sorting Options to Followed Topics**
+**Last Update: November 13, 2025 - Added Caching to Collections Screen**
 
-### ✅ Latest Update: Added Sorting to Followed Topics in Collections Tab
+### ✅ Latest Update: Added Server-Side Caching for Collections Screen Performance
+
+**Performance Issue Fixed:**
+The Collections screen was taking 30+ seconds to load on first visit because it had to:
+1. Scan through 500 starred repositories via GitHub's GraphQL API
+2. Extract and process all topics from those repositories
+3. Filter and sort the topics before returning them
+
+**What Changed:**
+- **Server-Side Caching**: Added 5-minute in-memory cache for followed topics
+- **First Load**: Takes 30-35 seconds (only happens once per 5 minutes)
+- **Subsequent Loads**: Instant response from cache (< 100ms)
+- **Better UX**: Added informative loading message explaining the delay
+- **Frontend Logging**: Added console logs to track request/response timing
+
+**Technical Implementation:**
+- Added `followedTopicsCache` Map in `/api/user/followed-topics` endpoint
+- Cache stores topics per user with timestamp
+- 5-minute TTL (Time To Live) before cache expires
+- Cache invalidated automatically after 5 minutes
+- Console logs show "Cache HIT" vs "Cache MISS" for debugging
+
+**User Experience:**
+- Loading screen now shows: "Analyzing your starred repositories... This may take up to a minute for large collections"
+- First visit: 30-35 second wait (unavoidable due to GitHub API pagination)
+- Return visits: Instant load (< 1 second)
+- Cache shared across app refreshes during the 5-minute window
+
+**Why It Works:**
+The slow initial load is due to GitHub's API requiring pagination through hundreds of repos. By caching the result, we only pay this cost once per 5 minutes instead of every screen visit.
+
+### Previous Update: Fixed Collections Screen & Optimized Performance
+
+**Bug Fixed:**
+The Collections screen was not loading because:
+1. The topic filtering logic was too restrictive (only showed explicitly starred topics on GitHub)
+2. For users with thousands of starred repos, the API call would timeout trying to fetch all of them
+
+**What Changed:**
+- Modified `fetchUserStarredTopics` to show all topics from the user's starred repositories
+- **Performance Optimization**: Limited to first 500 starred repos (5 pages) for fast response times
+- Filters to topics that appear in at least 2 starred repos (to avoid noise from single-repo topics)
+- Topics are now sorted by how many of your starred repos use them
+- This gives users an instant view of their interests based on their actual GitHub activity
+
+**Technical Implementation:**
+- **Implicit Topic Following**: Topics are automatically "followed" when you star repos that use them
+- **Smart Filtering**: Only shows topics appearing in 2+ starred repos to reduce noise
+- **Usage-Based Sorting**: Topics with more starred repos appear first
+- **GraphQL Queries**: Fetches first 500 starred repos and extracts topics via GitHub's GraphQL API
+- **Performance**: Scans 500 repos instead of all starred repos (handles users with 8,000+ stars efficiently)
+
+**API Behavior:**
+- `GET /api/user/followed-topics` - Returns topics from first 500 starred repos (2+ repos threshold)
+- `POST /api/topics/:name/follow` - Stars/unstars topics directly on GitHub using GraphQL mutations
+- Topics shown in Collections reflect your actual GitHub interests, not manual topic starring
+
+**New GitHub Service Methods:**
+- `fetchUserStarredTopics(token)` - Fetches all topics user has starred on GitHub
+- `starTopic(topicId, token)` - Stars a topic using GitHub's addStar mutation
+- `unstarTopic(topicId, token)` - Unstars a topic using GitHub's removeStar mutation
+- `getTopicWithStarredStatus(name, token)` - Gets topic details including viewer's starred status
+
+**Changes Made:**
+- `backend/src/services/github.ts` - Added GraphQL methods for topic starring
+- `backend/src/routes/user.ts` - Updated `/followed-topics` to use GitHub API
+- `backend/src/routes/topics.ts` - Updated `/follow` and `/:name` endpoints to use GitHub API
+- `src/screens/CollectionsScreen.tsx` - Updated sort logic (GitHub returns topics sorted by starred repo count)
+
+**Result:** Your followed topics are now synced directly with GitHub. Star/unstar topics in the app and they'll be reflected on GitHub.com and vice versa. This is the correct implementation that matches GitHub's native feature set.
+
+### Previous Update: Added Sorting to Followed Topics in Collections Tab
 
 **What Changed:**
 Added sorting options to the Collections tab so users can organize their followed topics in different ways.

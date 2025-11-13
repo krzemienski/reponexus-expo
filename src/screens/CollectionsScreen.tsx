@@ -48,17 +48,23 @@ const CollectionsScreen = ({ navigation }: Props) => {
   const [sortBy, setSortBy] = useState<TopicSortOption>("recent");
 
   // Fetch followed topics
-  const { data: followedData, isLoading: followedLoading } = useQuery({
+  const { data: followedData, isLoading: followedLoading, error: followedError } = useQuery({
     queryKey: ["followed-topics"],
     queryFn: async (): Promise<{ topics: Topic[] }> => {
       try {
-        return await api.get<{ topics: Topic[] }>("/api/user/followed-topics");
+        console.log("[CollectionsScreen] Fetching followed topics...");
+        const result = await api.get<{ topics: Topic[] }>("/api/user/followed-topics");
+        console.log(`[CollectionsScreen] Received ${result.topics?.length || 0} followed topics`);
+        return result;
       } catch (error) {
+        console.error("[CollectionsScreen] Error fetching followed topics:", error);
         // Return empty array if not authenticated or no data
         return { topics: [] };
       }
     },
     staleTime: 1000 * 60 * 5,
+    gcTime: 1000 * 60 * 10, // Cache for 10 minutes
+    retry: 1, // Only retry once on failure
   });
 
   // Sort topics based on selected option
@@ -75,7 +81,7 @@ const CollectionsScreen = ({ navigation }: Props) => {
       case "trending":
         return topics.sort((a, b) => b.trendingScore - a.trendingScore);
       case "recent":
-        return topics; // Already sorted by most recent in backend
+        return topics; // GitHub API returns topics sorted by most starred repos count
       default:
         return topics;
     }
@@ -155,12 +161,14 @@ const CollectionsScreen = ({ navigation }: Props) => {
 
       {/* Content */}
       {followedLoading ? (
-        <View className="flex-1">
-          <View className="pt-5">
-            {[...Array(4)].map((_, i) => (
-              <TopicCardSkeleton key={i} />
-            ))}
-          </View>
+        <View className="flex-1 justify-center items-center px-8">
+          <ActivityIndicator size="large" color="#7c0051" />
+          <Text className="text-foreground text-lg font-bold mt-4 text-center">
+            Loading Your Topics
+          </Text>
+          <Text className="text-muted-foreground text-center mt-2">
+            Analyzing your starred repositories...{'\n'}This may take up to a minute for large collections
+          </Text>
         </View>
       ) : followedData?.topics && followedData.topics.length > 0 ? (
         <FlashList

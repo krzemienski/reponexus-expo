@@ -160,11 +160,13 @@ topics.get(
       let token: string | undefined;
       if (user) {
         const { db } = await import("../db");
-        const dbUser = await db.user.findUnique({
-          where: { id: user.id },
-          select: { githubAccessToken: true },
+        const account = await db.account.findFirst({
+          where: {
+            userId: user.id,
+            providerId: "github",
+          },
         });
-        token = dbUser?.githubAccessToken || undefined;
+        token = account?.accessToken || undefined;
       }
 
       // Search repos with the topic
@@ -198,17 +200,35 @@ topics.get(
         });
       });
 
-      const topics = Array.from(topicMap.values())
+      // Get starred status for each topic if user is authenticated
+      const topicsArray = Array.from(topicMap.values())
         .sort((a, b) => b.repoCount - a.repoCount)
-        .slice(0, limitNum)
-        .map((topic) => ({
-          id: `topic_${topic.name}`,
-          name: topic.name,
-          displayName: topic.displayName,
-          description: null,
-          repoCount: topic.repoCount,
-          trendingScore: 0,
-        }));
+        .slice(0, limitNum);
+
+      const topics = await Promise.all(
+        topicsArray.map(async (topic) => {
+          let isFollowing = false;
+          let topicId = `topic_${topic.name}`;
+
+          if (user && token) {
+            const topicDetails = await githubService.getTopicWithStarredStatus(topic.name, token);
+            if (topicDetails) {
+              isFollowing = topicDetails.viewerHasStarred;
+              topicId = topicDetails.id;
+            }
+          }
+
+          return {
+            id: topicId,
+            name: topic.name,
+            displayName: topic.displayName,
+            description: null,
+            repoCount: topic.repoCount,
+            trendingScore: 0,
+            isFollowing,
+          };
+        })
+      );
 
       console.log(`✅ Found ${topics.length} matching topics`);
       return c.json({ topics });
@@ -247,11 +267,13 @@ topics.get("/:name", async (c) => {
     // Get user's GitHub token if available
     let token: string | undefined;
     if (user) {
-      const dbUser = await db.user.findUnique({
-        where: { id: user.id },
-        select: { githubAccessToken: true },
+      const account = await db.account.findFirst({
+        where: {
+          userId: user.id,
+          providerId: "github",
+        },
       });
-      token = dbUser?.githubAccessToken || undefined;
+      token = account?.accessToken || undefined;
     }
 
     // Search repos with this topic to get current repo count
@@ -268,22 +290,20 @@ topics.get("/:name", async (c) => {
       // Use database value or 0 if not available
     }
 
-    // Check if user is following this topic
+    // Check if user has starred this topic on GitHub
     let isFollowing = false;
-    if (user) {
-      const topicPreference = await db.topicPreference.findFirst({
-        where: {
-          userId: user.id,
-          topic: {
-            name: name,
-          },
-        },
-      });
-      isFollowing = !!topicPreference;
+    let topicId = dbTopic?.id || `topic_${name}`;
+
+    if (user && token) {
+      const topicDetails = await githubService.getTopicWithStarredStatus(name, token);
+      if (topicDetails) {
+        isFollowing = topicDetails.viewerHasStarred;
+        topicId = topicDetails.id; // Use GitHub's topic ID
+      }
     }
 
     const topic = {
-      id: dbTopic?.id || `topic_${name}`,
+      id: topicId,
       name,
       displayName: dbTopic?.displayName || name
         .split("-")
@@ -458,7 +478,7 @@ topics.get(
 
 /**
  * POST /api/topics/:name/follow
- * Follow or unfollow a topic (toggle)
+ * Star or unstar a topic on GitHub (toggle)
  */
 topics.post("/:name/follow", async (c) => {
   const name = c.req.param("name");
@@ -469,66 +489,56 @@ topics.post("/:name/follow", async (c) => {
   }
 
   try {
-    console.log(`💙 Toggle follow for topic: ${name} (user: ${user.id})`);
+    console.log(`💙 Toggle star for topic: ${name} (user: ${user.id})`);
 
     // Import db here to avoid circular dependencies
     const { db } = await import("../db");
 
-    // First, ensure the topic exists in the database
-    let topic = await db.topic.findUnique({
-      where: { name },
-    });
-
-    if (!topic) {
-      // Create the topic if it doesn't exist
-      topic = await db.topic.create({
-        data: {
-          id: `topic_${name}_${Date.now()}`,
-          name,
-          displayName: name
-            .split("-")
-            .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-            .join(" "),
-          repoCount: 0,
-          trendingScore: 0,
-        },
-      });
-    }
-
-    // Check if already following
-    const existing = await db.topicPreference.findFirst({
+    // Get user's GitHub token from account
+    const account = await db.account.findFirst({
       where: {
         userId: user.id,
-        topicId: topic.id,
+        providerId: "github",
       },
     });
 
-    if (existing) {
-      // Unfollow
-      await db.topicPreference.delete({
-        where: {
-          id: existing.id,
-        },
-      });
-      console.log(`✅ Unfollowed topic: ${name}`);
-      return c.json({ success: true, isFollowing: false });
-    } else {
-      // Follow
-      await db.topicPreference.create({
-        data: {
-          id: `pref_${user.id}_${topic.id}_${Date.now()}`,
-          userId: user.id,
-          topicId: topic.id,
-        },
-      });
-      console.log(`✅ Followed topic: ${name}`);
-      return c.json({ success: true, isFollowing: true });
+    if (!account || !account.accessToken) {
+      return c.json({ error: "GitHub account not connected" }, 400);
     }
+
+    // Get topic details with viewer starred status from GitHub
+    const topicDetails = await githubService.getTopicWithStarredStatus(name, account.accessToken);
+
+    if (!topicDetails) {
+      return c.json({ error: "Topic not found on GitHub" }, 404);
+    }
+
+    // Toggle star status
+    let success = false;
+    let isFollowing = false;
+
+    if (topicDetails.viewerHasStarred) {
+      // Unstar the topic
+      success = await githubService.unstarTopic(topicDetails.id, account.accessToken);
+      isFollowing = false;
+      console.log(`✅ Unstarred topic: ${name}`);
+    } else {
+      // Star the topic
+      success = await githubService.starTopic(topicDetails.id, account.accessToken);
+      isFollowing = true;
+      console.log(`✅ Starred topic: ${name}`);
+    }
+
+    if (!success) {
+      return c.json({ error: "Failed to toggle topic star on GitHub" }, 500);
+    }
+
+    return c.json({ success: true, isFollowing });
   } catch (error) {
-    console.error("❌ Error toggling topic follow:", error);
+    console.error("❌ Error toggling topic star:", error);
     return c.json(
       {
-        error: "Failed to toggle topic follow",
+        error: "Failed to toggle topic star",
         message: error instanceof Error ? error.message : "Unknown error",
       },
       500

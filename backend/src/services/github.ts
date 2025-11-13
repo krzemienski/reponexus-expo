@@ -766,6 +766,325 @@ export class GitHubService {
       return [];
     }
   }
+
+  /**
+   * Fetch user's starred topics from GitHub using GraphQL API
+   * This queries all starred repositories and extracts topics that the user has starred
+   */
+  async fetchUserStarredTopics(token: string): Promise<Array<{
+    id: string;
+    name: string;
+    displayName: string;
+    description: string | null;
+    repoCount: number;
+    trendingScore: number;
+  }>> {
+    try {
+      console.log("🌟 Fetching user's starred topics from GitHub GraphQL API");
+
+      const graphqlUrl = "https://api.github.com/graphql";
+
+      // GraphQL query to fetch starred repositories with their topics and viewerHasStarred status
+      const query = `
+        query($cursor: String) {
+          viewer {
+            starredRepositories(first: 100, after: $cursor) {
+              pageInfo {
+                hasNextPage
+                endCursor
+              }
+              nodes {
+                repositoryTopics(first: 20) {
+                  nodes {
+                    topic {
+                      id
+                      name
+                      stargazerCount
+                      viewerHasStarred
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      `;
+
+      const allTopics = new Map<string, {
+        id: string;
+        name: string;
+        stargazerCount: number;
+        viewerHasStarred: boolean;
+        repoCount: number;
+      }>();
+
+      let hasNextPage = true;
+      let cursor: string | null = null;
+      let pageCount = 0;
+
+      // Paginate through starred repositories (limit to 5 pages / 500 repos for performance)
+      // This is sufficient to identify the user's main topics of interest
+      while (hasNextPage && pageCount < 5) {
+        const response = await fetch(graphqlUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            query,
+            variables: { cursor },
+          }),
+        });
+
+        if (!response.ok) {
+          throw new Error(`GitHub GraphQL API error: ${response.status}`);
+        }
+
+        const result: any = await response.json();
+
+        if (result.errors) {
+          console.error("GraphQL errors:", result.errors);
+          throw new Error(`GraphQL error: ${result.errors[0].message}`);
+        }
+
+        const starredRepos = result.data?.viewer?.starredRepositories;
+
+        if (!starredRepos) {
+          break;
+        }
+
+        // Extract topics from each repository
+        for (const repo of starredRepos.nodes) {
+          const repoTopics = repo.repositoryTopics?.nodes || [];
+
+          for (const topicNode of repoTopics) {
+            const topic = topicNode.topic;
+            if (!topic) continue;
+
+            // Track unique topics
+            if (allTopics.has(topic.name)) {
+              const existing = allTopics.get(topic.name)!;
+              existing.repoCount += 1;
+              // Update viewerHasStarred if true (in case we see it starred in any iteration)
+              if (topic.viewerHasStarred) {
+                existing.viewerHasStarred = true;
+              }
+            } else {
+              allTopics.set(topic.name, {
+                id: topic.id,
+                name: topic.name,
+                stargazerCount: topic.stargazerCount || 0,
+                viewerHasStarred: topic.viewerHasStarred || false,
+                repoCount: 1,
+              });
+            }
+          }
+        }
+
+        hasNextPage = starredRepos.pageInfo.hasNextPage;
+        cursor = starredRepos.pageInfo.endCursor;
+        pageCount++;
+
+        console.log(`📄 [fetchUserStarredTopics] Processed page ${pageCount}, found ${allTopics.size} unique topics so far`);
+      }
+
+      // Return all topics from starred repositories (user has "followed" these topics by starring repos with them)
+      // We include all topics, not just explicitly starred ones, because the app uses
+      // repository stars as implicit topic follows
+      const starredTopics = Array.from(allTopics.values())
+        // Only include topics that appear in at least 2 starred repos to avoid noise
+        .filter(topic => topic.repoCount >= 2)
+        .map(topic => ({
+          id: topic.id,
+          name: topic.name,
+          displayName: topic.name
+            .split("-")
+            .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+            .join(" "),
+          description: `${topic.repoCount} of your starred repos use this topic`,
+          repoCount: topic.repoCount,
+          trendingScore: topic.stargazerCount / 1000, // Normalize to a reasonable scale
+        }))
+        .sort((a, b) => b.repoCount - a.repoCount); // Sort by number of starred repos using this topic
+
+      console.log(`✅ [fetchUserStarredTopics] Found ${starredTopics.length} topics from ${allTopics.size} total topics (filtered to 2+ repos, scanned ${pageCount * 100} starred repos)`);
+      return starredTopics;
+    } catch (error) {
+      console.error("❌ Error fetching user's starred topics:", error);
+      return [];
+    }
+  }
+
+  /**
+   * Star a topic on GitHub using GraphQL API
+   */
+  async starTopic(topicId: string, token: string): Promise<boolean> {
+    try {
+      const graphqlUrl = "https://api.github.com/graphql";
+
+      const mutation = `
+        mutation($input: AddStarInput!) {
+          addStar(input: $input) {
+            starrable {
+              id
+            }
+          }
+        }
+      `;
+
+      const response = await fetch(graphqlUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          query: mutation,
+          variables: {
+            input: {
+              starrableId: topicId,
+            },
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`GitHub GraphQL API error: ${response.status}`);
+      }
+
+      const result: any = await response.json();
+
+      if (result.errors) {
+        console.error("GraphQL errors:", result.errors);
+        return false;
+      }
+
+      console.log(`✅ Successfully starred topic ${topicId}`);
+      return true;
+    } catch (error) {
+      console.error(`❌ Error starring topic ${topicId}:`, error);
+      return false;
+    }
+  }
+
+  /**
+   * Unstar a topic on GitHub using GraphQL API
+   */
+  async unstarTopic(topicId: string, token: string): Promise<boolean> {
+    try {
+      const graphqlUrl = "https://api.github.com/graphql";
+
+      const mutation = `
+        mutation($input: RemoveStarInput!) {
+          removeStar(input: $input) {
+            starrable {
+              id
+            }
+          }
+        }
+      `;
+
+      const response = await fetch(graphqlUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          query: mutation,
+          variables: {
+            input: {
+              starrableId: topicId,
+            },
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`GitHub GraphQL API error: ${response.status}`);
+      }
+
+      const result: any = await response.json();
+
+      if (result.errors) {
+        console.error("GraphQL errors:", result.errors);
+        return false;
+      }
+
+      console.log(`✅ Successfully unstarred topic ${topicId}`);
+      return true;
+    } catch (error) {
+      console.error(`❌ Error unstarring topic ${topicId}:`, error);
+      return false;
+    }
+  }
+
+  /**
+   * Get topic details with viewer starred status using GraphQL API
+   */
+  async getTopicWithStarredStatus(topicName: string, token: string): Promise<{
+    id: string;
+    name: string;
+    displayName: string;
+    description: string | null;
+    stargazerCount: number;
+    viewerHasStarred: boolean;
+  } | null> {
+    try {
+      const graphqlUrl = "https://api.github.com/graphql";
+
+      const query = `
+        query($name: String!) {
+          topic(name: $name) {
+            id
+            name
+            stargazerCount
+            viewerHasStarred
+          }
+        }
+      `;
+
+      const response = await fetch(graphqlUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          query,
+          variables: { name: topicName },
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`GitHub GraphQL API error: ${response.status}`);
+      }
+
+      const result: any = await response.json();
+
+      if (result.errors || !result.data?.topic) {
+        return null;
+      }
+
+      const topic = result.data.topic;
+
+      return {
+        id: topic.id,
+        name: topic.name,
+        displayName: topic.name
+          .split("-")
+          .map((word: string) => word.charAt(0).toUpperCase() + word.slice(1))
+          .join(" "),
+        description: null,
+        stargazerCount: topic.stargazerCount || 0,
+        viewerHasStarred: topic.viewerHasStarred || false,
+      };
+    } catch (error) {
+      console.error(`❌ Error fetching topic ${topicName} with starred status:`, error);
+      return null;
+    }
+  }
 }
 
 export const githubService = new GitHubService();

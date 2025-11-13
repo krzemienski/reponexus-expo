@@ -13,6 +13,11 @@ import { recommendationService } from "../services/recommendations";
 
 const user = new Hono<AppType>();
 
+// In-memory cache for followed topics (per user)
+// Cache structure: Map<userId, { topics: Topic[], timestamp: number }>
+const followedTopicsCache = new Map<string, { topics: any[], timestamp: number }>();
+const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+
 /**
  * GET /api/user/github-token
  * Get user's GitHub access token for direct API calls
@@ -57,7 +62,8 @@ user.get("/github-token", async (c) => {
 
 /**
  * GET /api/user/followed-topics
- * Get topics the user is following
+ * Get topics the user has starred on GitHub
+ * Implements 5-minute cache to avoid slow GitHub API calls on every request
  */
 user.get("/followed-topics", async (c) => {
   const currentUser = c.get("user");
@@ -68,37 +74,46 @@ user.get("/followed-topics", async (c) => {
   }
 
   try {
-    console.log(`📋 Fetching followed topics for user: ${currentUser.id}`);
+    // Check cache first
+    const cached = followedTopicsCache.get(currentUser.id);
+    const now = Date.now();
 
-    const topicPreferences = await db.topicPreference.findMany({
+    if (cached && (now - cached.timestamp) < CACHE_TTL) {
+      console.log(`💾 [Cache HIT] Returning cached topics for user: ${currentUser.id} (${cached.topics.length} topics)`);
+      return c.json({ topics: cached.topics });
+    }
+
+    console.log(`📋 [Cache MISS] Fetching starred topics from GitHub for user: ${currentUser.id}`);
+
+    // Get user's GitHub token from account
+    const account = await db.account.findFirst({
       where: {
         userId: currentUser.id,
-      },
-      include: {
-        topic: true,
-      },
-      orderBy: {
-        createdAt: "desc",
+        providerId: "github",
       },
     });
 
-    // Transform to topic format
-    const topics = topicPreferences.map((pref: any) => ({
-      id: pref.topic.id,
-      name: pref.topic.name,
-      displayName: pref.topic.displayName,
-      description: pref.topic.description,
-      repoCount: pref.topic.repoCount,
-      trendingScore: pref.topic.trendingScore,
-    }));
+    if (!account || !account.accessToken) {
+      console.log("⚠️  No GitHub access token found, returning empty list");
+      return c.json({ topics: [] });
+    }
 
-    console.log(`✅ Found ${topics.length} followed topics`);
-    return c.json({ topics });
+    // Fetch starred topics from GitHub using GraphQL API
+    const starredTopics = await githubService.fetchUserStarredTopics(account.accessToken);
+
+    // Cache the results
+    followedTopicsCache.set(currentUser.id, {
+      topics: starredTopics,
+      timestamp: now,
+    });
+
+    console.log(`✅ Found ${starredTopics.length} starred topics from GitHub (cached for 5 minutes)`);
+    return c.json({ topics: starredTopics });
   } catch (error) {
-    console.error("❌ Error fetching followed topics:", error);
+    console.error("❌ Error fetching starred topics from GitHub:", error);
     return c.json(
       {
-        error: "Failed to fetch followed topics",
+        error: "Failed to fetch starred topics",
         message: error instanceof Error ? error.message : "Unknown error",
       },
       500
